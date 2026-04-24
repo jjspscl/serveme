@@ -1,0 +1,7 @@
+/dir/
+/web/node_modules
+/web/dist
+serveme
+*.log
+.env
+.DS_Store
