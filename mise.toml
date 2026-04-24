@@ -1,0 +1,124 @@
+[tools]
+go = "1.26"
+node = "24"
+
+[env]
+_.file = ".env"
+PORT = "8080"
+
+# ---------- Local development (hot reload) ----------
+
+[tasks.dev-api]
+description = "Run only the Go API in dev mode"
+run = "go run ."
+
+[tasks.dev-ui]
+description = "Run only the Vite dev server (binds 0.0.0.0:5173)"
+dir = "web"
+depends = ["web-install"]
+run = "npm run dev -- --host"
+
+[tasks.dev]
+description = "Run API and UI together in dev mode (Ctrl-C stops both)"
+depends = ["web-install"]
+run = [
+  "go run .",
+  "npm --prefix web run dev -- --host",
+]
+
+# ---------- Frontend build helpers ----------
+
+[tasks.web-install]
+description = "Install frontend dependencies"
+dir = "web"
+run = "npm install"
+
+[tasks.web-build]
+description = "Build the frontend bundle"
+dir = "web"
+depends = ["web-install"]
+run = "npm run build"
+
+# ---------- Single-binary build & serve ----------
+
+[tasks.build]
+description = "Build single binary (UI embedded)"
+depends = ["web-build"]
+run = "go build -o serveme ."
+
+[tasks.serve]
+description = "Build (if needed) and run the single binary"
+depends = ["build"]
+run = "./serveme"
+
+[tasks.clean]
+description = "Remove build artifacts"
+run = """
+rm -rf serveme web/dist web/node_modules
+"""
+
+# ---------- ngrok tunneling ----------
+
+[tasks.tunnel-install]
+description = "Download ngrok into ./bin (no sudo required)"
+run = """
+set -e
+mkdir -p bin
+if [ -x ./bin/ngrok ]; then
+  echo "ngrok already present at ./bin/ngrok ($(./bin/ngrok version 2>&1 | head -1))"
+  exit 0
+fi
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64|amd64)  PKG=ngrok-v3-stable-linux-amd64.tgz ;;
+  aarch64|arm64) PKG=ngrok-v3-stable-linux-arm64.tgz ;;
+  *) echo "unsupported arch: $ARCH" && exit 1 ;;
+esac
+URL="https://bin.equinox.io/c/bNyj1mQVY4c/${PKG}"
+echo "Downloading $URL ..."
+TMP="$(mktemp -d)"
+curl -fsSL "$URL" -o "$TMP/ngrok.tgz"
+tar -xzf "$TMP/ngrok.tgz" -C "$TMP"
+mv "$TMP/ngrok" ./bin/ngrok
+chmod +x ./bin/ngrok
+rm -rf "$TMP"
+echo "Installed: $(./bin/ngrok version 2>&1 | head -1)"
+"""
+
+[tasks.tunnel]
+description = "Expose local serveme via ngrok (set NGROK_AUTHTOKEN first; uses PORT env, default 8080)"
+depends = ["tunnel-install"]
+run = """
+NGROK=./bin/ngrok
+if [ -n "${NGROK_AUTHTOKEN:-}" ]; then
+  $NGROK config add-authtoken "$NGROK_AUTHTOKEN" >/dev/null
+fi
+if [ ! -f "$HOME/.config/ngrok/ngrok.yml" ] && [ -z "${NGROK_AUTHTOKEN:-}" ]; then
+  echo "ngrok needs an authtoken."
+  echo "  Sign up at https://dashboard.ngrok.com/signup, then either:"
+  echo "    export NGROK_AUTHTOKEN=<your-token>"
+  echo "  or run once:"
+  echo "    ./bin/ngrok config add-authtoken <your-token>"
+  exit 1
+fi
+PORT="${PORT:-8080}"
+echo "Tunneling http://localhost:$PORT via ngrok..."
+$NGROK http "$PORT"
+"""
+
+[tasks.serve-tunnel]
+description = "Build, run the single binary, and open an ngrok tunnel"
+depends = ["build", "tunnel-install"]
+run = """
+PORT="${PORT:-8080}"
+./serveme &
+SERVER_PID=$!
+trap "kill $SERVER_PID 2>/dev/null || true" EXIT INT TERM
+sleep 1
+if ! kill -0 $SERVER_PID 2>/dev/null; then
+  echo "serveme failed to start"
+  exit 1
+fi
+echo "serveme PID=$SERVER_PID listening on :$PORT"
+mise run tunnel
+"""

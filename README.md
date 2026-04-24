@@ -6,6 +6,7 @@ A small, self-contained file drop: a **Go** HTTP server that serves a **Vite + R
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react)](https://react.dev)
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite)](https://vitejs.dev)
 [![shadcn/ui](https://img.shields.io/badge/shadcn%2Fui-new--york-000)](https://ui.shadcn.com)
+[![mise](https://img.shields.io/badge/mise-tasks-FFA500)](https://mise.jdx.dev)
 
 ---
 
@@ -54,10 +55,12 @@ A small, self-contained file drop: a **Go** HTTP server that serves a **Vite + R
 
 ```
 serveme/
-├── .gitignore           # ignores /dir, /web/node_modules, /web/dist, ./serveme binary, .env
+├── .gitignore           # ignores /dir, /web/node_modules, /web/dist, ./serveme binary, /bin, .env
+├── mise.toml            # pinned tool versions + tasks (dev, serve, tunnel, …)
 ├── go.mod / go.sum
 ├── main.go              # Go server: chi router + handlers + embedded SPA
 ├── dir/                 # File storage (gitignored, created at runtime)
+├── bin/                 # Local tool installs (e.g. ngrok); gitignored
 └── web/                 # Vite-React frontend
     ├── components.json  # shadcn config
     ├── vite.config.ts   # Tailwind v4 plugin + @ alias
@@ -80,42 +83,97 @@ serveme/
 
 - **Go** 1.22+ (built and tested against 1.26)
 - **Node.js** 20+ and **npm** 10+
+- _(Recommended)_ [**mise**](https://mise.jdx.dev) — pins exact tool versions and ships ready-made tasks (`dev`, `serve`, `tunnel`, …)
 
 ---
 
-## Quick start
+## Quick start (with mise)
 
-### Clone
+This is the fastest path. `mise` installs Go and Node at the versions pinned in `mise.toml`, then exposes a handful of tasks.
 
 ```bash
 git clone https://github.com/jjspscl/serveme.git
 cd serveme
+mise trust          # one-time: trust the project's mise.toml
+mise install        # installs Go + Node at pinned versions
 ```
 
-### Option A — Single binary (recommended)
-
-Build the frontend, then build a Go binary that embeds it:
+### Run locally (dev mode — hot reload)
 
 ```bash
-# 1. Install frontend deps and build
-cd web
-npm install
-npm run build
-cd ..
+mise run dev
+```
 
-# 2. Build the Go binary (embeds web/dist)
+This boots the Go API on `:8080` **and** the Vite dev server on `:5173` in one shot. Open <http://localhost:5173>.
+
+If you only want one half:
+
+```bash
+mise run dev-api    # API only on :8080
+mise run dev-ui     # UI only on :5173 (binds 0.0.0.0)
+```
+
+### Build & serve the single binary
+
+```bash
+mise run serve
+```
+
+This builds `web/dist`, builds `./serveme` with the UI embedded, and runs it on `:8080`. Open <http://localhost:8080>.
+
+### Expose it on the public internet via ngrok
+
+```bash
+export NGROK_AUTHTOKEN=<your-ngrok-token>     # one-time; from https://dashboard.ngrok.com
+mise run serve-tunnel
+```
+
+`serve-tunnel` builds the binary, starts it in the background, downloads ngrok into `./bin/` if missing, and opens a public HTTPS tunnel that forwards to `localhost:8080`. Copy the `https://<random>.ngrok-free.app` URL ngrok prints.
+
+If you already have serveme (or anything else) running on `:8080`, run just the tunnel:
+
+```bash
+mise run tunnel
+```
+
+> **Always** set `BASIC_AUTH_USER` / `BASIC_AUTH_PASS` (e.g. in `.env`) before tunneling — the public URL has no built-in auth and uploads have no size cap.
+
+### All available tasks
+
+```bash
+mise tasks
+```
+
+| Task | What it does |
+| --- | --- |
+| `dev` | Runs Go API + Vite dev server together (hot reload) |
+| `dev-api` | Runs the Go API only |
+| `dev-ui` | Runs the Vite dev server only (binds `0.0.0.0:5173`) |
+| `web-install` | `npm install` inside `web/` |
+| `web-build` | Builds the frontend bundle into `web/dist` |
+| `build` | Builds `./serveme` with the UI embedded |
+| `serve` | Builds (if needed) and runs the single binary |
+| `tunnel-install` | Downloads ngrok into `./bin/` |
+| `tunnel` | Opens an ngrok tunnel to `localhost:$PORT` |
+| `serve-tunnel` | `serve` + `tunnel` together |
+| `clean` | Removes `serveme`, `web/dist`, `web/node_modules` |
+
+---
+
+## Quick start (without mise)
+
+### Option A — Single binary
+
+```bash
+cd web && npm install && npm run build && cd ..
 go build -o serveme .
-
-# 3. Run
 ./serveme
 # -> serveme listening on :8080 (storage=dir)
 ```
 
 Open <http://localhost:8080>.
 
-### Option B — Dev mode (hot reload)
-
-Run the API and the Vite dev server side by side.
+### Option B — Dev mode (two terminals)
 
 **Terminal 1 — Go API on `:8080`:**
 
@@ -150,6 +208,7 @@ All configuration is via environment variables. A `.env` file in the project roo
 | `PORT` | `8080` | TCP port for the Go server |
 | `BASIC_AUTH_USER` | _(unset)_ | If set with `BASIC_AUTH_PASS`, enables HTTP Basic auth on `/api/*` |
 | `BASIC_AUTH_PASS` | _(unset)_ | Password for Basic auth |
+| `CORS_ORIGINS` | _(unset)_ | Comma-separated extra origins to allow (in addition to `localhost:5173` / `127.0.0.1:5173` / any `*:5173`) |
 | `VITE_API_URL` | _(empty / same-origin)_ | Frontend-only: base URL for API calls. Leave unset for single-binary deploys; set to the Go server URL when running the Vite dev server. |
 
 Example `.env`:
@@ -279,7 +338,50 @@ WantedBy=multi-user.target
 
 ---
 
-## Development notes
+## Exposing serveme beyond localhost
+
+### Same LAN (other devices on your Wi-Fi)
+
+The Go server already binds to `0.0.0.0`, so any device on the same network can reach it at `http://<your-lan-ip>:8080` once the firewall allows port 8080.
+
+**On WSL2** the Linux IP is NAT'd, so LAN devices can't reach it directly. Either:
+
+- **Enable mirrored networking** (Windows 11 22H2+) — add to `C:\Users\<you>\.wslconfig`:
+  ```ini
+  [wsl2]
+  networkingMode=mirrored
+  ```
+  Restart with `wsl --shutdown`. WSL then shares Windows' network stack and `:8080` is reachable on the Windows LAN IP automatically.
+- **Or add a Windows portproxy** (run in PowerShell as Admin):
+  ```powershell
+  $wslIp = (wsl hostname -I).Trim().Split(' ')[0]
+  netsh interface portproxy add v4tov4 listenport=8080 listenaddress=0.0.0.0 connectport=8080 connectaddress=$wslIp
+  New-NetFirewallRule -DisplayName "serveme 8080" -Direction Inbound -LocalPort 8080 -Protocol TCP -Action Allow
+  ```
+  Re-run the `portproxy` line after each WSL restart (the WSL IP changes).
+
+### Public internet via ngrok
+
+The simplest way to share serveme with someone off your network:
+
+```bash
+export NGROK_AUTHTOKEN=<your-token>     # https://dashboard.ngrok.com
+mise run serve-tunnel
+```
+
+That builds the binary, runs it on `:8080`, and prints a public `https://<random>.ngrok-free.app` URL.
+
+If serveme is already running, just open the tunnel:
+
+```bash
+mise run tunnel
+```
+
+> **Always set `BASIC_AUTH_USER` / `BASIC_AUTH_PASS`** before tunneling — the public URL has no auth and uploads have no size cap.
+
+---
+
+
 
 ### Adding more shadcn components
 

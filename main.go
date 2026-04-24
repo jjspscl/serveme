@@ -57,8 +57,20 @@ func main() {
 	r.Use(chimw.Recoverer)
 	r.Use(chimw.Compress(5))
 
+	corsOrigins := []string{"http://localhost:5173", "http://127.0.0.1:5173"}
+	if extra := os.Getenv("CORS_ORIGINS"); extra != "" {
+		for _, o := range strings.Split(extra, ",") {
+			if o = strings.TrimSpace(o); o != "" {
+				corsOrigins = append(corsOrigins, o)
+			}
+		}
+	}
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"http://localhost:5173", "http://127.0.0.1:5173"},
+		AllowedOrigins:   corsOrigins,
+		AllowOriginFunc: func(_ *http.Request, origin string) bool {
+			// Allow any LAN origin on the Vite dev port (5173) for convenience.
+			return strings.HasSuffix(origin, ":5173")
+		},
 		AllowedMethods:   []string{"GET", "POST", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Authorization", "Content-Type"},
 		ExposedHeaders:   []string{"Content-Disposition"},
